@@ -737,7 +737,7 @@ fn usage(d: &Usage, tall: f32, u: &Ui) -> El {
                 let (dir, path) = (e.is_dir, e.path.clone());
                 list = list.child(
                     row()
-                        .key(e.key().into_owned())
+                        .key(e.key())
                         .w_full()
                         .h(40.0)
                         .px(10.0)
@@ -853,7 +853,7 @@ pub fn ask(s: &Files, u: &Ui, layer: &mut Vec<El>) {
         let e = Entry::read(p.to_path_buf()).ok();
         let mut r = row().w_full().padding(12.0).gap(12.0).center_y().radius(radius::CARD).fill(u.c.bg_popover_field);
         if let Some(e) = &e {
-            r = r.child(w::thumb(s, e, 40.0, 24.0, u));
+            r = r.child(w::thumb(e, w::shown(s, e, 40.0, u), 40.0, 24.0, u));
         }
         let note = e.map_or_else(String::new, |e| {
             let size = if e.is_dir { "Folder".to_owned() } else { human_size(e.size) };

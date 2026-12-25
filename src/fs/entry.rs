@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use super::mime::{self, Cat};
 
 /// One file or folder as the lists show it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Hash, Clone, Debug, PartialEq)]
 pub struct Entry {
     pub path: PathBuf,
     pub name: String,
@@ -82,10 +82,17 @@ impl Entry {
         }
     }
 
-    /// The entry's identity in lists and element keys.
-    pub fn key(&self) -> std::borrow::Cow<'_, str> {
-        self.path.to_string_lossy()
+    /// Names the entry's row or tile among everything in the window.
+    pub fn key(&self) -> String {
+        key(&self.path)
     }
+}
+
+/// The same for a path. It has no `/`, which Rune takes for a step from one element into another:
+/// it would spell every such key out again, and compare it piece by piece, each time it looks
+/// for a row.
+pub fn key(path: &Path) -> String {
+    path.to_string_lossy().replace('/', "\u{1f}")
 }
 
 fn special(mode: u32) -> &'static str {
@@ -101,8 +108,8 @@ fn special(mode: u32) -> &'static str {
 /// Everything directly in `dir`. `stop` is asked now and then so a folder left behind stops
 /// being read.
 pub fn list(dir: &Path, stop: super::Stop) -> io::Result<Vec<Entry>> {
-    let hidden = std::fs::read_to_string(dir.join(".hidden")).unwrap_or_default();
-    let hidden: HashSet<&str> = hidden.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let hidden = std::fs::read_to_string(dir.join(HIDDEN)).unwrap_or_default();
+    let hidden = names(&hidden);
     let mut items = Vec::new();
     for (i, item) in std::fs::read_dir(dir)?.enumerate() {
         if i % 256 == 255 && stop() {
@@ -119,6 +126,13 @@ pub fn list(dir: &Path, stop: super::Stop) -> io::Result<Vec<Entry>> {
     if stop() { Err(io::ErrorKind::Interrupted.into()) } else { Ok(out) }
 }
 
+/// The file in a folder that names others to hide there, one on each line.
+pub const HIDDEN: &str = ".hidden";
+
+fn names(text: &str) -> HashSet<&str> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).collect()
+}
+
 /// `None` for a file that went between being listed and being read.
 fn read(item: &std::fs::DirEntry, hidden: &HashSet<&str>) -> Option<Entry> {
     let meta = item.metadata().ok()?;
@@ -126,6 +140,20 @@ fn read(item: &std::fs::DirEntry, hidden: &HashSet<&str>) -> Option<Entry> {
     let mut e = Entry::from_meta(item.path(), name, &meta);
     e.hidden |= hidden.contains(e.name.as_str());
     Some(e)
+}
+
+/// Some of what's directly in `dir`, as [`list`] would have it now: `None` for what's gone.
+pub fn again(dir: &Path, paths: Vec<PathBuf>) -> Vec<(PathBuf, Option<Entry>)> {
+    let hidden = std::fs::read_to_string(dir.join(HIDDEN)).unwrap_or_default();
+    let hidden = names(&hidden);
+    let look = |p: PathBuf| {
+        let found = Entry::read(p.clone()).ok().map(|mut e| {
+            e.hidden |= hidden.contains(e.name.as_str());
+            e
+        });
+        (p, found)
+    };
+    paths.into_iter().map(look).collect()
 }
 
 /// How many things a folder holds, hidden ones included only when they're shown.
@@ -354,6 +382,13 @@ pub fn sort_indices(entries: &[Entry], ix: &mut [u32], by: SortBy, descending: b
     for (i, k) in ix.iter_mut().zip(keys) {
         *i = k.at;
     }
+}
+
+/// Where one more entry belongs among `ix`, places in `entries` that are in the order given.
+pub fn place_of(entries: &[Entry], ix: &[u32], new: u32, by: SortBy, descending: bool, dirs_first: bool) -> usize {
+    let key = |i: u32| Key::of(&entries[i as usize], i, by);
+    let new = key(new);
+    ix.partition_point(|i| key(*i).cmp(&new, by, descending, dirs_first).is_le())
 }
 
 /// Sorts the entries themselves, moving each only once.

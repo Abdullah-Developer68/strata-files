@@ -39,7 +39,7 @@ It integrates cleanly with GNOME and Zorin OS desktops: it shares bookmarks, tra
 - **In-view filtering & grouping**: Filter bars above every folder view and dynamic grouping by type, modified date, or size.
 - **Content Search**: Search not only by filename, type, and date, but also inside file contents directly from the search bar (`Ctrl+F` / `Ctrl+Shift+F`).
 - **Coloured Tags & Stars**: Assign colour-coded tags and stars (`Ctrl+Shift+S`) to organize across folders.
-- **Checksums & Disk Usage**: Built-in file hash calculation (MD5, SHA-1, SHA-256, SHA-512) and per-folder disk usage breakdown (`Ctrl+U`).
+- **Checksums & Disk Usage**: Built-in file hash calculation (MD5, SHA-1, SHA-256) and per-folder disk usage breakdown (`Ctrl+U`).
 - **Adaptive Dark & Light Themes**: Follows system appearance automatically, with instant manual toggle (`Ctrl+Shift+L`).
 
 ---
@@ -180,11 +180,36 @@ Press `Ctrl+?`, `Ctrl+/`, or `F1` inside Strata Files at any time to view the in
 
 ## Performance
 
-Strata Files underwent two dedicated optimization passes (first with Opus 5.6 High, followed by Gemini 4 Neon High with safety and regression verification), verified against a 94-test automated suite and a 46-screen pixel-exact visual comparison harness.
+Strata Files went through three optimization passes, each checked against the test suite (now 100 tests) and a pixel-exact comparison of 46 screens.
 
-Benchmarks below were measured on a **100,000-file directory** (except content search). Because the two passes used different build configurations, compare values within each column:
+### Third pass: before and after
 
-| Benchmark | Pass 1 (Opus 5.6 High) | Pass 2 (Gemini 4 Neon High, audited) |
+Measured on a laptop with an i5-1235U and an NVMe SSD, with the same benchmark for both versions:
+
+| Benchmark | Before | After |
+| --- | --- | --- |
+| 60 large photos (12 MP each) as a grid, first time | `6.3–7.0 s` | `2.3–2.6 s` |
+| The same photos, every time after that | `6.3–7.0 s` | `0.3 s` |
+| Show one changed file in a 100,000-file folder | `732 ms` | `68 ms` |
+| Delete 1,000 files from the trash | `5.1 s` | `55 ms` |
+| Window frozen while 3,500 of 18,500 files go to the trash | `1.38 s` | `10 ms` |
+| Copy a tree of 30,000 small files | `1.24 s` | `0.54 s` |
+| Arrow key with the details panel open, list view | `12.8 ms` | `5.1 ms` |
+| Redraw a full-screen grid (1920 × 1080) | `5.9 ms` | `2.1 ms` |
+
+What changed:
+
+- **Photos**: a reduced copy of each large picture is kept in this program's own cache, up to 400 MB in all. The oldest go first.
+- **Big folders**: when files change, only those files are read again, not the whole folder.
+- **Trash**: deleting or restoring an item reads only that item's record, not the whole trash.
+- **Copying**: up to four threads work side by side, each with a folder of its own. Large files still go one at a time.
+- **Drawing**: rows, tiles and the sidebar are rebuilt only when what they show has changed.
+
+### Earlier passes
+
+Measured on a 100,000-file folder, except the search inside files. The two passes used different build settings, so compare values within a column:
+
+| Benchmark | Pass 1 | Pass 2 |
 | --- | --- | --- |
 | Open 100,000-file folder | `1275 ms` → `794 ms` | `659 ms` → `360 ms` |
 | Sort by type | `590 ms` → `327 ms` | `282 ms` → `63 ms` |
@@ -210,7 +235,7 @@ The complete Linear-inspired design system lives in [`design/`](design/):
 
 - Rust toolchain managed by [rustup](https://rustup.rs) (the exact pinned toolchain is specified in [`rust-toolchain.toml`](rust-toolchain.toml)).
 - Linux desktop runtime libraries: Wayland (`libwayland-client0`) or X11 (`libx11-6`), `libxkbcommon0`, `libglib2.0-bin`, `xdg-utils`, `tar`.
-- Optional recommended tools for full desktop features: `gvfs`, `gvfs-backends`, `udisks2`, `7zip` / `p7zip-full`, `zip`, `unzip`, `xz-utils`, `zstd`, `ffmpeg`, `poppler-utils`, `bubblewrap`.
+- Optional recommended tools for full desktop features: `gvfs`, `gvfs-backends`, `udisks2`, `7zip` / `p7zip-full`, `zip`, `unzip`, `xz-utils`, `zstd`, `ffmpeg`, `libgdk-pixbuf2.0-bin`, `poppler-utils`, `bubblewrap`.
 
 ### Commands
 
@@ -222,9 +247,10 @@ cargo run --release
 cargo test
 
 # Build the Debian package -> dist/strata-files_0.1.0_amd64.deb
+# (fully optimized: takes about half an hour and 3 GB of memory)
 packaging/build-deb.sh
 
-# Package an existing release build without recompiling
+# Package the last such build without recompiling
 packaging/build-deb.sh --no-build
 ```
 
@@ -279,6 +305,7 @@ cargo run -- --scene properties --theme light --settle --snap out.png
 | `~/.config/strata-files/` | Strata Files preferences |
 | `~/.config/gtk-3.0/bookmarks` | Sidebar bookmarks (shared with GNOME Files) |
 | `~/.cache/thumbnails/` | Freedesktop thumbnails (shared with desktop apps) |
+| `~/.cache/strata-files/thumbnails/` | Strata Files' own reduced pictures; safe to delete |
 | `~/.local/share/Trash/` | Freedesktop Trash (shared with GNOME Files) |
 
 ---

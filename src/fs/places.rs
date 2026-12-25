@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UserDir {
     Desktop,
     Documents,
@@ -65,7 +65,7 @@ pub fn templates() -> Vec<PathBuf> {
     v
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub struct Bookmark {
     pub path: PathBuf,
     pub label: String,
@@ -144,7 +144,7 @@ pub fn move_bookmark(path: &Path, index: usize) -> io::Result<()> {
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VolumeKind {
     Disk,
     Removable,
@@ -152,7 +152,7 @@ pub enum VolumeKind {
 }
 
 /// A disk, a stick or a network share.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub struct Volume {
     pub name: String,
     /// The device node, for a disk.
@@ -216,12 +216,15 @@ fn octal(s: &str) -> Vec<u8> {
     out
 }
 
+/// The first of the [`volumes`], which is known at once.
+pub fn computer() -> Option<Volume> {
+    let (free, size) = super::ops::space(Path::new("/"))?;
+    Some(Volume { name: "Computer".into(), device: None, mount: Some("/".into()), size, free, kind: VolumeKind::Disk })
+}
+
 /// Every disk and share worth showing, mounted or not. Runs `lsblk`.
 pub fn volumes() -> Vec<Volume> {
-    let mut out = Vec::new();
-    if let Some((free, size)) = super::ops::space(Path::new("/")) {
-        out.push(Volume { name: "Computer".into(), device: None, mount: Some("/".into()), size, free, kind: VolumeKind::Disk });
-    }
+    let mut out: Vec<Volume> = computer().into_iter().collect();
     let listed = Command::new("lsblk").args(["-b", "-P", "-o", "PATH,LABEL,PARTLABEL,SIZE,FSTYPE,MOUNTPOINT,HOTPLUG,RM,TYPE,TRAN"]).output();
     if let Ok(o) = listed {
         for line in String::from_utf8_lossy(&o.stdout).lines() {

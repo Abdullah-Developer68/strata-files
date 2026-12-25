@@ -1,11 +1,12 @@
 //! One folder view: where it is, what it shows, in what order, and what's selected.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::time::Duration;
 
 use rune::TextEdit;
 
@@ -140,10 +141,11 @@ pub struct Search {
     pub base: Option<Vec<Entry>>,
 }
 
-/// A heading or an item, in the order they're drawn. Items are indices into [`Pane::all`].
-#[derive(Clone, Debug, PartialEq)]
+/// A heading or an item, in the order they're drawn: places in [`Pane::sections`] and in
+/// [`Pane::all`].
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Row {
-    Head { label: String, count: usize, folded: bool },
+    Head(u32),
     Item(u32),
 }
 
@@ -227,7 +229,7 @@ struct Ends {
 }
 
 impl Ends {
-    fn of(paths: &HashSet<PathBuf>) -> Ends {
+    fn of<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> Ends {
         let mut ends = Ends { bits: vec![0; 1024], any: false };
         for p in paths {
             match Ends::bit(p) {
@@ -282,8 +284,8 @@ pub struct Pane {
     pub loading: bool,
     /// The listing on its way only looks for changes.
     pub refreshing: bool,
-    /// The folder changed again since that listing began, so another one follows it.
-    pub again: bool,
+    /// What changed since that began, and is looked at once it's done.
+    pub again: HashSet<PathBuf>,
     /// When the current listing was asked for.
     pub since: std::time::Instant,
     /// The contents on screen belong to the previous folder.
@@ -292,6 +294,10 @@ pub struct Pane {
     pub pending: Vec<PathBuf>,
     /// Asks the current listing or search to stop.
     pub stop: Arc<AtomicBool>,
+    /// The same for counting what the folders here hold.
+    pub counting: Arc<AtomicBool>,
+    /// Nothing changed since that was counted, with hidden files or without.
+    pub counted_dirs: Option<bool>,
     /// Goes up with every change to the rows, so the lists know when to look again.
     pub version: u64,
     /// Columns of the grid as last laid out.
@@ -331,11 +337,13 @@ impl Pane {
             error: None,
             loading: false,
             refreshing: false,
-            again: false,
+            again: HashSet::new(),
             since: std::time::Instant::now(),
             stale: false,
             pending: Vec::new(),
             stop: Arc::default(),
+            counting: Arc::default(),
+            counted_dirs: None,
             version: 0,
             cols: Cell::new(1),
             order: Vec::new(),
@@ -347,10 +355,76 @@ impl Pane {
 
     /// Puts new entries in the view, which `sorted` says are in some order already.
     pub fn fill(&mut self, all: Vec<Entry>, sorted: Option<Order>) {
+        self.counted_dirs = None;
         self.order.clear();
         self.order.extend(0..all.len() as u32);
         self.sorted = sorted;
         self.all = all;
+    }
+
+    /// Takes in what became of a few of the folder's items: each is new, different, gone (`None`)
+    /// or as it was. The rest keep their order, so nothing is read or sorted again for them.
+    /// Returns whether anything changed; [`Pane::arrange`] comes next if so.
+    pub fn patch(&mut self, seen: Vec<(PathBuf, Option<Entry>)>) -> bool {
+        let mut at: HashMap<&Path, usize> = HashMap::new();
+        let ends = Ends::of(seen.iter().map(|(p, _)| p));
+        for (i, e) in self.all.iter().enumerate().filter(|(_, e)| ends.may_have(&e.path)) {
+            at.insert(&e.path, i);
+        }
+        let (mut new, mut old): (Vec<Entry>, Vec<usize>) = Default::default();
+        for (path, now) in seen {
+            let was = at.get(path.as_path()).copied();
+            let now = now.map(|mut e| {
+                // Counted again after this, if it needs to be.
+                e.items = was.and_then(|i| self.all[i].items);
+                e
+            });
+            if was.map(|i| &self.all[i]) != now.as_ref() {
+                old.extend(was);
+                new.extend(now);
+            }
+        }
+        if old.is_empty() && new.is_empty() {
+            return false;
+        }
+        let order = self.sorted.filter(|_| self.order.len() == self.all.len());
+        old.sort_unstable();
+        self.order.retain(|i| old.binary_search(&(*i as usize)).is_err());
+        // New ones take the places of old ones, then the end, or the last ones fill the gaps.
+        let mut places = Vec::new();
+        let mut gaps = old.into_iter();
+        for e in new {
+            let i = gaps.next().unwrap_or(self.all.len());
+            if i == self.all.len() { self.all.push(e) } else { self.all[i] = e }
+            places.push(i as u32);
+        }
+        for i in gaps.rev() {
+            let last = self.all.len() - 1;
+            self.all.swap_remove(i);
+            for p in self.order.iter_mut().chain(&mut places).filter(|p| **p as usize == last) {
+                *p = i as u32;
+            }
+        }
+        match order {
+            Some((by, descending, dirs_first)) => {
+                for i in places {
+                    let to = entry::place_of(&self.all, &self.order, i, by, descending, dirs_first);
+                    self.order.insert(to, i);
+                }
+            }
+            None => self.unsort(),
+        }
+        true
+    }
+
+    /// Lets go of the room a bigger folder before this one needed.
+    pub fn rest(&mut self) {
+        self.rows.shrink_to_fit();
+        self.shown.shrink_to_fit();
+        self.order.shrink_to_fit();
+        if self.selected.is_empty() {
+            self.selected = Selection::default();
+        }
     }
 
     /// Has the next [`Pane::arrange`] sort again, after what the entries are sorted by changed.
@@ -361,10 +435,22 @@ impl Pane {
     /// Stops whatever is filling this view, and returns the flag for what comes next.
     pub fn restart(&mut self) -> Arc<AtomicBool> {
         self.stop.store(true, Relaxed);
+        self.counting.store(true, Relaxed);
         self.refreshing = false;
-        self.again = false;
+        self.again.clear();
         self.stop = Arc::new(AtomicBool::new(false));
         self.stop.clone()
+    }
+
+    /// How much longer the folder before this one stays in view, so quick ones switch without a
+    /// blink.
+    pub fn patience(&self) -> Duration {
+        Duration::from_millis(180).saturating_sub(self.since.elapsed())
+    }
+
+    /// Whether the view shows that its folder is taking a while.
+    pub fn waited_for(&self) -> bool {
+        self.loading && self.stale && self.patience().is_zero()
     }
 
     /// Whether the rows come from a search and not from the folder.
@@ -414,7 +500,7 @@ impl Pane {
             self.sections.push(Section { label: String::new(), count: ix.len(), folded: false, items: ix });
         } else {
             let mut groups: Vec<(i64, Section)> = Vec::new();
-            let mut at: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+            let mut at: HashMap<i64, usize> = HashMap::new();
             let mut heading = entry::Grouper::new(group, now);
             for i in ix {
                 let key = heading.key(&self.all[i as usize]);
@@ -434,7 +520,7 @@ impl Pane {
             self.rows.reserve(groups.len() + total_items);
             self.shown.reserve(total_items);
             for (_, g) in groups {
-                self.rows.push(Row::Head { label: g.label.clone(), count: g.count, folded: g.folded });
+                self.rows.push(Row::Head(self.sections.len() as u32));
                 self.rows.extend(g.items.iter().map(|i| Row::Item(*i)));
                 self.shown.extend_from_slice(&g.items);
                 self.sections.push(g);
@@ -442,11 +528,17 @@ impl Pane {
         }
         // Nothing stays selected out of sight.
         if !self.selected.is_empty() {
-            let ends = Ends::of(&self.selected);
-            let shown = self.shown.iter().map(|i| self.all[*i as usize].path.as_path());
-            let visible: HashSet<&Path> = shown.filter(|p| ends.may_have(p)).collect();
-            self.selected.retain(|p| visible.contains(p.as_path()));
+            let mut selected = std::mem::take(&mut self.selected);
+            let visible = self.visible(&*selected);
+            selected.retain(|p| visible.contains(p.as_path()));
+            self.selected = selected;
         }
+    }
+
+    /// Those of `paths` that are in view, and maybe others: this only rules most of them out.
+    pub fn visible<'a>(&self, paths: impl IntoIterator<Item = &'a PathBuf>) -> HashSet<&Path> {
+        let ends = Ends::of(paths);
+        self.shown.iter().map(|i| self.all[*i as usize].path.as_path()).filter(|p| ends.may_have(p)).collect()
     }
 
     pub fn entry(&self, path: &Path) -> Option<&Entry> {
@@ -491,7 +583,13 @@ impl Pane {
 
     /// Finds the selected entries among the visible ones.
     fn chosen_rows(&self) -> Vec<u32> {
-        let ends = Ends::of(&self.selected);
+        // One is all the arrow keys select, and it's beside the last one.
+        if let (1, Some(p)) = (self.selected.len(), self.selected.iter().next())
+            && let Some(i) = self.position(p)
+        {
+            return vec![self.shown[i]];
+        }
+        let ends = Ends::of(&*self.selected);
         let chosen = |p: &Path| ends.may_have(p) && self.selected.contains(p);
         self.shown.iter().copied().filter(|i| chosen(&self.all[*i as usize].path)).collect()
     }
@@ -733,6 +831,48 @@ mod tests {
 
     fn chosen(p: &Pane) -> Vec<&str> {
         p.chosen().iter().map(|e| e.name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_patched_folder_is_as_a_newly_read_one() {
+        let t = Temp::new();
+        let mut n = 7u64;
+        let mut any = move |below: u64| {
+            n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (n >> 33) % below
+        };
+        for (i, sort) in SortBy::ALL.into_iter().enumerate() {
+            let mut p = pane(&t, &["first.txt"]);
+            p.look = Look { sort, descending: i % 2 == 1, group: GroupBy::ALL[i % GroupBy::ALL.len()], ..p.look };
+            let (hidden, dirs_first) = (i % 3 == 0, i % 2 == 0);
+            p.arrange(hidden, dirs_first, 0);
+            for _ in 0..40 {
+                let mut paths = Vec::new();
+                for _ in 0..any(6) {
+                    let path = t.0.join(["a 1.txt", "a 10.png", ".b", "c.rs", "D", "e", "f.pdf", "G.zip"][any(8) as usize]);
+                    match (any(3), path.is_dir()) {
+                        (0, true) => std::fs::remove_dir(&path).unwrap(),
+                        (0, false) => drop(std::fs::remove_file(&path)),
+                        (1, _) if !path.exists() => std::fs::create_dir(&path).unwrap(),
+                        (_, false) => std::fs::write(&path, vec![b'x'; any(9) as usize]).unwrap(),
+                        _ => {}
+                    }
+                    paths.push(path);
+                }
+                paths.sort();
+                paths.dedup();
+                let before = p.all.clone();
+                let changed = p.patch(entry::again(&t.0, paths));
+                p.arrange(hidden, dirs_first, 0);
+                let mut q = pane(&t, &[]);
+                q.look = p.look;
+                q.arrange(hidden, dirs_first, 0);
+                let shown = |p: &Pane| p.shown.iter().map(|i| p.all[*i as usize].clone()).collect::<Vec<_>>();
+                assert_eq!(shown(&p), shown(&q));
+                assert_eq!((p.all.len(), p.hidden_out), (q.all.len(), q.hidden_out));
+                assert!(changed || before == p.all);
+            }
+        }
     }
 
     #[test]

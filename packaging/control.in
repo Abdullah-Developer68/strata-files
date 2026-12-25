@@ -6,7 +6,7 @@ Installed-Size: @SIZE@
 Section: utils
 Priority: optional
 Depends: libc6 (>= 2.39), libgcc-s1, libwayland-client0 | libx11-6, libxkbcommon0, libglib2.0-bin, xdg-utils, tar
-Recommends: libvulkan1, mesa-vulkan-drivers, libxkbcommon-x11-0, gvfs, gvfs-backends, udisks2, 7zip | p7zip-full, zip, unzip, xz-utils, zstd, ffmpeg, poppler-utils, bubblewrap
+Recommends: libvulkan1, mesa-vulkan-drivers, libxkbcommon-x11-0, gvfs, gvfs-backends, udisks2, 7zip | p7zip-full, zip, unzip, xz-utils, zstd, ffmpeg, libgdk-pixbuf2.0-bin, poppler-utils, bubblewrap
 Suggests: gnome-disk-utility
 Description: Fast, keyboard-friendly file manager
  Strata Files browses, finds and organizes files on a Linux desktop. It has

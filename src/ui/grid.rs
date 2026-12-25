@@ -49,7 +49,7 @@ pub fn tiles(s: &Files, p: &Pane, front: bool, width: f32, u: &Ui) -> El {
     let base = col().key("tiles").w_full().px(SIDE + 8.0).pt(8.0).gap(GAP).growth(GrowthSpec::default());
     fn key(s: &Files, id: u32, sec: usize, i: usize) -> Cow<'_, str> {
         let e = s.find(id).and_then(|p| p.all.get(*p.sections.get(sec)?.items.get(i)? as usize));
-        e.map_or(Cow::Borrowed("gone"), Entry::key)
+        e.map_or(Cow::Borrowed("gone"), |e| Cow::Owned(e.key()))
     }
     let build = move |s: &Files, sec: usize, i: usize| -> El {
         let Some(p) = s.find(id) else { return el() };
@@ -83,6 +83,16 @@ pub fn tiles(s: &Files, p: &Pane, front: bool, width: f32, u: &Ui) -> El {
 fn tile(s: &Files, p: &Pane, e: &Entry, front: bool, c: Cells, u: &Ui) -> El {
     let st = list::stand(s, p, e, front);
     let side = picture(c.w, s.prefs.grid_zoom);
+    let shown = super::widgets::shown(s, e, side, u);
+    if front && s.renaming.as_ref().is_some_and(|r| r.path == e.path) {
+        return made(s, p, e, st, shown, front, side, c, u);
+    }
+    let more = (side.to_bits(), c.w.to_bits(), c.h.to_bits(), shown.as_ref().map(rune::Image::id));
+    list::kept(s, p, e, st, more, u, || made(s, p, e, st, shown, front, side, c, u))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn made(s: &Files, p: &Pane, e: &Entry, st: list::Stand, shown: Option<rune::Image>, front: bool, side: f32, c: Cells, u: &Ui) -> El {
     let mut t = col().w(c.w).h(c.h).pt(8.0).px(6.0).gap(6.0).items_center().radius(radius::CARD);
     t = if st.over {
         t.fill(u.c.accent_base.alpha(0.2)).border(1.0, u.c.accent_base)
@@ -97,7 +107,6 @@ fn tile(s: &Files, p: &Pane, e: &Entry, front: bool, c: Cells, u: &Ui) -> El {
     if st.cut {
         t = t.opacity(0.5);
     }
-    let shown = s.prefs.thumbnails.then(|| s.thumbs.get(e, side, u.scale)).flatten();
     let face = match shown {
         Some(i) => row().size(side, side).center().child(el().size(side, side).radius(6.0).pixels_fit(i.pixels(), rune::SurfaceFit::Fit)),
         None => row().size(side, side).center().child(figure(e, side, u)),
@@ -137,8 +146,8 @@ pub fn figure(e: &Entry, side: f32, u: &Ui) -> El {
         let front = tint.mix(u.c.bg_base, if u.dark { 0.34 } else { 0.0 });
         return el()
             .size(s, s)
-            .child(el().absolute(0.0, 0.0).child(u.icon(&FOLDER_BACK, s, back)))
-            .child(el().absolute(0.0, 0.0).child(u.icon(&FOLDER_FRONT, s, front)));
+            .child(u.icon(&FOLDER_BACK, s, back).absolute(0.0, 0.0))
+            .child(u.icon(&FOLDER_FRONT, s, front).absolute(0.0, 0.0));
     }
     let paper = if u.dark { u.c.bg_control_active } else { rune::Color::WHITE };
     let fold = if u.dark { u.c.bg_chip_on } else { u.c.bg_nav_active };
@@ -148,9 +157,9 @@ pub fn figure(e: &Entry, side: f32, u: &Ui) -> El {
         mark = mark.child(text(ext.to_uppercase()).font(rune::tok::TextStyle::new((s * 0.105).clamp(8.0, 14.0), 600.0).lh((s * 0.14).max(10.0))).color(u.c.text_tertiary));
     }
     el().size(s, s)
-        .child(el().absolute(0.0, 0.0).child(u.icon(&PAPER, s, paper)))
-        .child(el().absolute(0.0, 0.0).child(u.icon(&PAPER_EDGE, s, u.c.border_popover)))
-        .child(el().absolute(0.0, 0.0).child(u.icon(&PAPER_FOLD, s, fold)))
+        .child(u.icon(&PAPER, s, paper).absolute(0.0, 0.0))
+        .child(u.icon(&PAPER_EDGE, s, u.c.border_popover).absolute(0.0, 0.0))
+        .child(u.icon(&PAPER_FOLD, s, fold).absolute(0.0, 0.0))
         .child(mark)
 }
 
@@ -234,7 +243,7 @@ fn touched(s: &Files, b: &Band, width: f32) -> Vec<PathBuf> {
         let h = LIST_ROWS[s.prefs.list_zoom.min(LIST_ROWS.len() - 1)];
         let mut y = list::TOP;
         for r in &p.rows {
-            let tall = if matches!(r, Row::Head { .. }) { GROUP + 4.0 } else { h };
+            let tall = if matches!(r, Row::Head(_)) { GROUP + 4.0 } else { h };
             if y > y1 {
                 break;
             }

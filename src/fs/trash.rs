@@ -1,6 +1,7 @@
 //! The desktop's trash, shared with every other file manager: the freedesktop.org Trash
 //! specification 1.0, for the home trash and the trash folder on each other disk.
 
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -129,19 +130,24 @@ fn items_in(root: &Path) -> Vec<Trashed> {
     let Ok(dir) = fs::read_dir(root.join("files")) else { return out };
     let top = if root == home_trash() { None } else { disk_of(root) };
     for item in dir.flatten() {
-        let file = item.path();
-        let mut info_name = item.file_name();
-        info_name.push(".trashinfo");
-        let info = root.join("info").join(info_name);
-        let (origin, deleted) = fs::read_to_string(&info).map(|t| parse_info(&t)).unwrap_or_default();
-        let origin = match (origin, &top) {
-            (Some(p), Some(top)) if p.is_relative() => top.join(p),
-            (Some(p), _) => p,
-            (None, _) => file.clone(),
-        };
-        out.push(Trashed { file, info, origin, deleted });
+        out.push(record(root, item.path(), &item.file_name(), top.as_deref()));
     }
     out
+}
+
+/// What the trash at `root` noted about one of its files. `top` is the folder that paths in it
+/// start from, on disks other than home's.
+fn record(root: &Path, file: PathBuf, name: &OsStr, top: Option<&Path>) -> Trashed {
+    let mut info_name = name.to_owned();
+    info_name.push(".trashinfo");
+    let info = root.join("info").join(info_name);
+    let (origin, deleted) = fs::read_to_string(&info).map(|t| parse_info(&t)).unwrap_or_default();
+    let origin = match (origin, top) {
+        (Some(p), Some(top)) if p.is_relative() => top.join(p),
+        (Some(p), _) => p,
+        (None, _) => file.clone(),
+    };
+    Trashed { file, info, origin, deleted }
 }
 
 /// The top folder of the disk a `.Trash-1000` or `.Trash/1000` belongs to.
@@ -196,11 +202,18 @@ pub fn list() -> Vec<Entry> {
 
 /// The trash record for a file inside a trash folder.
 pub fn find(file: &Path) -> Option<Trashed> {
-    let root = file.parent()?.parent()?;
-    items_in(root).into_iter().find(|t| t.file == file)
+    let files = file.parent().filter(|p| p.file_name() == Some(OsStr::new("files")))?;
+    let root = files.parent()?;
+    file.symlink_metadata().ok()?;
+    let top = if root == home_trash() { None } else { disk_of(root) };
+    Some(record(root, file.to_path_buf(), file.file_name()?, top.as_deref()))
 }
 
 pub fn is_in_trash(path: &Path) -> bool {
+    // Asked about every file in view. Each of the folders below has this in its name.
+    if !path.as_os_str().as_bytes().windows(5).any(|w| w == b"Trash") {
+        return false;
+    }
     path.starts_with(home_trash()) || {
         let uid = unsafe { libc::getuid() };
         let (own, uid) = (format!(".Trash-{uid}"), uid.to_string());

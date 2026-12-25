@@ -14,6 +14,11 @@ fn main() {
         Some("-V" | "--version") => return println!("strata-files {}", env!("CARGO_PKG_VERSION")),
         _ => {}
     }
+    // Left alone, the memory that each worker thread is done with stays with it.
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 4)
+    };
     rune::set_app_id(ui::APP_ID);
     // One process serves every window: a second launch opens its window in the first.
     if !rune::is_headless() && !rune::single_instance(ui::APP_ID) {

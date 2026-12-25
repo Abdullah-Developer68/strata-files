@@ -182,7 +182,7 @@ fn several(s: &Files, n: usize, u: &Ui) -> El {
     let mut list = col().w_full().gap(2.0);
     for e in p.first_chosen(12) {
         list = list.child(
-            row().w_full().h(24.0).gap(8.0).center_y().child(w::thumb(s, e, 16.0, 14.0, u)).child(text(e.name.clone()).font(ty::meta()).color(u.c.text_secondary).truncate_middle().min_w(0.0).shrink()),
+            row().w_full().h(24.0).gap(8.0).center_y().child(w::thumb(e, w::shown(s, e, 16.0, u), 16.0, 14.0, u)).child(text(e.name.clone()).font(ty::meta()).color(u.c.text_secondary).truncate_middle().min_w(0.0).shrink()),
         );
     }
     if n > 12 {

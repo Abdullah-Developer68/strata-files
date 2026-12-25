@@ -104,12 +104,25 @@ fn globs() -> &'static Globs {
 /// The type a file's name says it has, or `None` when the name doesn't tell.
 pub fn from_name(name: &str) -> Option<&'static str> {
     let g = globs();
-    let lower = name.to_lowercase();
-    if let Some(m) = g.names.get(lower.as_str()) {
+    // Asked about every file in a folder, so most names are lowered without allocating.
+    let mut room = [0; 64];
+    let long;
+    let lower = match room.get_mut(..name.len()).filter(|_| name.is_ascii()) {
+        Some(b) => {
+            b.copy_from_slice(name.as_bytes());
+            b.make_ascii_lowercase();
+            std::str::from_utf8(b).unwrap_or_default()
+        }
+        None => {
+            long = name.to_lowercase();
+            long.as_str()
+        }
+    };
+    if let Some(m) = g.names.get(lower) {
         return Some(m);
     }
     // Longest extension first, so `a.tar.gz` isn't a plain gzip file.
-    let mut rest = lower.as_str();
+    let mut rest = lower;
     while let Some(dot) = rest.find('.') {
         rest = &rest[dot + 1..];
         if let Some(m) = g.ext.get(rest) {

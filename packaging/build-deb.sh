@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds dist/strata-files_VERSION_ARCH.deb. Pass --no-build to package the last release build.
+# Builds dist/strata-files_VERSION_ARCH.deb. Pass --no-build to package the last build.
 set -euo pipefail
 umask 022
 cd "$(dirname "$0")/.."
@@ -10,8 +10,8 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 arch=$(dpkg --print-architecture)
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(date +%s)}
 
-[ "${1:-}" = --no-build ] || cargo build --release --locked
-bin=${CARGO_TARGET_DIR:-target}/release/$name
+[ "${1:-}" = --no-build ] || cargo build --profile dist --locked
+bin=${CARGO_TARGET_DIR:-target}/dist/$name
 
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT

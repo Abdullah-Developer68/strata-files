@@ -18,11 +18,13 @@ pub struct Ui {
     /// The window's width and height, which dialogs keep inside.
     pub window: f32,
     pub tall: f32,
+    /// Today, as dates are written against it.
+    pub day: (i64, i32),
 }
 
 impl Ui {
     pub fn new(dark: bool, scale: f32) -> Ui {
-        Ui { c: if dark { tokens::dark() } else { tokens::light() }, dark, scale, window: f32::MAX, tall: f32::MAX }
+        Ui { c: if dark { tokens::dark() } else { tokens::light() }, dark, scale, window: f32::MAX, tall: f32::MAX, day: (0, 0) }
     }
 
     /// A dialog's width: `want`, or what the window has room for.

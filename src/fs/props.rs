@@ -6,7 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Command;
 
-use super::entry::{Entry, full_date};
+use super::entry::Entry;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Props {
@@ -16,9 +16,6 @@ pub struct Props {
     /// Whether this user may change its permissions.
     pub mine: bool,
     pub target: Option<String>,
-    pub created: String,
-    pub modified: String,
-    pub accessed: String,
     pub on_disk: u64,
     pub links: u64,
     /// Label and value pairs that depend on the type: dimensions, duration, codec.
@@ -37,9 +34,6 @@ pub fn read(e: &Entry) -> Option<Props> {
         mode: meta.mode() & 0o7777,
         mine: meta.uid() == uid || uid == 0,
         target: e.is_link.then(|| std::fs::read_link(&e.path).ok().map(|t| t.to_string_lossy().into_owned())).flatten(),
-        created: full_date(e.created),
-        modified: full_date(e.modified),
-        accessed: full_date(e.accessed),
         on_disk: meta.blocks() * 512,
         links: meta.nlink(),
         ..Props::default()
@@ -93,9 +87,13 @@ fn group_name(gid: u32) -> String {
 
 /// A picture's size from its header, without decoding it.
 pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
-    let mut b = Vec::new();
-    std::fs::File::open(path).ok()?.take(512 << 10).read_to_end(&mut b).ok()?;
-    dimensions_of(&b)
+    // It's in the first few bytes, except in photos, where a small preview may come before it.
+    let (mut b, mut file) = (Vec::new(), std::fs::File::open(path).ok()?);
+    file.by_ref().take(4 << 10).read_to_end(&mut b).ok()?;
+    dimensions_of(&b).or_else(|| {
+        file.take(508 << 10).read_to_end(&mut b).ok()?;
+        dimensions_of(&b)
+    })
 }
 
 fn dimensions_of(b: &[u8]) -> Option<(u32, u32)> {
@@ -177,16 +175,16 @@ fn clock(s: f64) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
-/// Checksums, from the system's own tools: (name, digest).
+/// Checksums, from the system's own tools: (name, digest). They run side by side, so a file is
+/// read from the disk once for all of them.
 pub fn checksums(path: &Path) -> Vec<(&'static str, String)> {
-    [("SHA-256", "sha256sum"), ("SHA-1", "sha1sum"), ("MD5", "md5sum")]
-        .into_iter()
-        .filter_map(|(name, tool)| {
-            let o = Command::new(tool).arg("--").arg(path).output().ok().filter(|o| o.status.success())?;
-            let text = String::from_utf8_lossy(&o.stdout);
-            Some((name, text.trim_start_matches('\\').split_whitespace().next()?.to_owned()))
-        })
-        .collect()
+    let tools = [("SHA-256", "sha256sum"), ("SHA-1", "sha1sum"), ("MD5", "md5sum")];
+    let sums = super::spread(&tools, |(name, tool), _| {
+        let o = Command::new(tool).arg("--").arg(path).output().ok().filter(|o| o.status.success())?;
+        let text = String::from_utf8_lossy(&o.stdout);
+        Some((*name, text.trim_start_matches('\\').split_whitespace().next()?.to_owned()))
+    });
+    sums.into_iter().flatten().collect()
 }
 
 /// `rwxr-xr-x`.

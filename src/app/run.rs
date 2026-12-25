@@ -135,7 +135,7 @@ impl Files {
                 } else if let Some(e) = t.pop() {
                     self.start_rename(&e.path);
                     let id = self.pane().id;
-                    tx.scroll_into_view_in(format!("view-{id}"), e.key().into_owned());
+                    tx.scroll_into_view_in(format!("view-{id}"), e.key());
                 }
             }
             Act::Trash => self.trash(paths()),

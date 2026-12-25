@@ -1,10 +1,11 @@
 //! Changes to files: started here, run on their own threads, undone from here.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Sender, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rune::Tx;
 
@@ -15,6 +16,9 @@ use crate::fs::archive::NEEDS_PASSWORD;
 use crate::fs::entry::plural;
 use crate::fs::ops::{self, Answer, Conflict, Progress, Report, Step, Verb};
 use crate::fs::{self, places, trash};
+
+/// Work that ends sooner than this isn't worth a card.
+pub const BLINK: Duration = Duration::from_millis(350);
 
 /// An operation that's running.
 pub struct Op {
@@ -359,8 +363,12 @@ impl Files {
     /// When the selection is about to go, the cursor moves to its neighbour.
     fn select_after(&mut self, going: &[PathBuf]) {
         let p = self.pane_mut();
-        let Some(last) = going.iter().filter_map(|g| p.position(g)).max() else { return };
-        let next = (last + 1..p.shown.len()).chain((0..last).rev()).filter_map(|i| p.at(i)).find(|e| !going.contains(&e.path)).map(|e| e.path.clone());
+        let all: HashSet<&Path> = going.iter().map(PathBuf::as_path).collect();
+        let mut going = p.visible(going);
+        going.retain(|p| all.contains(p));
+        let gone = |i: &usize| p.at(*i).is_some_and(|e| going.contains(e.path.as_path()));
+        let Some(last) = (0..p.shown.len()).rev().find(gone) else { return };
+        let next = (last + 1..p.shown.len()).chain((0..last).rev()).find(|i| !gone(i)).and_then(|i| p.at(i)).map(|e| e.path.clone());
         p.pending = next.into_iter().collect();
     }
 

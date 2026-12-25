@@ -178,7 +178,7 @@ impl Files {
         } else {
             p.select(&to, false, shift);
         }
-        tx.scroll_into_view_in(format!("view-{}", p.id), to.to_string_lossy().into_owned());
+        tx.scroll_into_view_in(format!("view-{}", p.id), crate::fs::entry::key(&to));
     }
 
     /// Backs out of one thing at a time.

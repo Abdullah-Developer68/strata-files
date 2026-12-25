@@ -2,7 +2,7 @@
 //! or makes the picture, newest request first, and the window draws again when it's there.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -17,6 +17,14 @@ enum State {
     None,
     /// Where the picture is, and it decoded at each size asked for, with when it was last drawn.
     Ready(PathBuf, HashMap<u32, (Image, u64)>),
+}
+
+/// One picture at a size of its own.
+struct Large {
+    path: PathBuf,
+    modified: i64,
+    image: Image,
+    drawn: u64,
 }
 
 struct Request {
@@ -35,8 +43,8 @@ struct Queue {
 
 #[derive(Default)]
 struct Waiting {
-    /// Newest last; the crew takes from the end.
-    list: Vec<Request>,
+    /// In the order they're drawn, which is the order the crew takes them.
+    list: VecDeque<Request>,
     /// The window has gone, and nobody wants the rest.
     closed: bool,
 }
@@ -46,7 +54,7 @@ impl Queue {
     fn next(&self) -> Option<Request> {
         let waiting = self.waiting.lock().unwrap();
         let mut waiting = self.ready.wait_while(waiting, |w| w.list.is_empty() && !w.closed).unwrap();
-        if waiting.closed { None } else { waiting.list.pop() }
+        if waiting.closed { None } else { waiting.list.pop_front() }
     }
 }
 
@@ -54,11 +62,15 @@ pub struct Thumbs {
     mail: Mail,
     images: RefCell<Option<ImageCache>>,
     known: RefCell<HashMap<PathBuf, (i64, State)>>,
+    /// How many of those there may be before the ones without a picture in memory are forgotten.
+    limit: Cell<usize>,
     icons: RefCell<HashMap<(String, u32), Image>>,
     /// The one image being looked at closely.
-    large: RefCell<Option<(PathBuf, i64, Image)>>,
+    large: RefCell<Option<Large>>,
     /// Goes up with every picture drawn.
     clock: Cell<u64>,
+    /// What that was when the last drawing of the window began.
+    began: Cell<u64>,
     /// The memory the decoded pictures in `known` take, at most.
     held: Cell<usize>,
     /// Pictures still being read. The window draws again as they finish.
@@ -69,11 +81,9 @@ pub struct Thumbs {
     pub at_once: Cell<bool>,
 }
 
-/// How many threads make pictures, and how many requests may wait: scrolling past thousands of
-/// files leaves only the ones it stopped on.
-const CREW: usize = 3;
-const WAITING: usize = 240;
-/// Pictures remembered before the memory is cleared.
+/// The most threads that make pictures. The machine keeps a third of its cores for the rest.
+const CREW: usize = 8;
+/// Pictures remembered at least.
 const KNOWN: usize = 4000;
 /// The memory decoded pictures may take before the ones drawn longest ago are let go. What they
 /// are cut back to is still more than fills a large screen several times over.
@@ -85,9 +95,11 @@ impl Thumbs {
             mail,
             images: RefCell::new(None),
             known: RefCell::default(),
+            limit: Cell::new(KNOWN),
             icons: RefCell::default(),
             large: RefCell::new(None),
             clock: Cell::new(0),
+            began: Cell::new(0),
             held: Cell::new(0),
             loading: RefCell::default(),
             queue: Arc::default(),
@@ -104,14 +116,39 @@ impl Thumbs {
         if self.crew.replace(true) {
             return;
         }
-        for _ in 0..CREW {
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        for _ in 0..(cores * 2 / 3).clamp(2, CREW) {
             let (queue, mail) = (self.queue.clone(), self.mail.clone());
             std::thread::spawn(move || {
+                // Drawing the window goes first. The programs this thread starts take after it.
+                unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
                 while let Some(r) = queue.next() {
                     let found = thumbs::source(&r.path, r.mime, r.cat, r.size, r.modified);
                     mail.post(move |s, _| s.thumbs.arrived(r.path, r.modified, found));
                 }
             });
+        }
+    }
+
+    /// Starts a new drawing of the window. What it shows is asked for again as it's drawn, so
+    /// files that have gone by since the last one don't hold up the ones in view.
+    pub fn drawing(&self) {
+        self.began.set(self.clock.get());
+        let mut waiting = self.queue.waiting.lock().unwrap();
+        if !waiting.list.is_empty() {
+            let mut known = self.known.borrow_mut();
+            for r in waiting.list.drain(..) {
+                known.remove(&r.path);
+            }
+        }
+    }
+
+    /// Keeps only the pictures on screen. The others are read again if they come back to it.
+    pub fn rest(&self) {
+        self.held.set(let_go(&mut self.known.borrow_mut(), |drawn, _| drawn > self.began.get()));
+        let mut large = self.large.borrow_mut();
+        if large.as_ref().is_some_and(|l| l.drawn <= self.began.get()) {
+            *large = None;
         }
     }
 
@@ -141,12 +178,16 @@ impl Thumbs {
         let images = self.images.borrow();
         let images = images.as_ref()?;
         let mut known = self.known.borrow_mut();
-        if known.len() > KNOWN {
-            known.clear();
-            self.held.set(0);
+        if known.len() > self.limit.get() {
+            known.retain(|_, (_, state)| match state {
+                State::Asked => true,
+                State::None => false,
+                State::Ready(_, sizes) => !sizes.is_empty(),
+            });
+            self.limit.set(KNOWN.max(known.len() * 2));
         }
         if self.held.get() > HELD {
-            self.held.set(let_go(&mut known, HELD / 4 * 3));
+            self.held.set(let_go(&mut known, |_, taken| taken <= HELD / 4 * 3));
         }
         let at_once = self.at_once.get();
         if at_once && !known.contains_key(&e.path) {
@@ -172,12 +213,7 @@ impl Thumbs {
         known.insert(e.path.clone(), (e.modified, State::Asked));
         self.hire();
         let mut waiting = self.queue.waiting.lock().unwrap();
-        waiting.list.push(Request { path: e.path.clone(), mime: e.mime, cat: e.cat, size: e.size, modified: e.modified });
-        if waiting.list.len() > WAITING {
-            let old = waiting.list.remove(0);
-            // Asked for again if it comes back on screen.
-            known.remove(&old.path);
-        }
+        waiting.list.push_back(Request { path: e.path.clone(), mime: e.mime, cat: e.cat, size: e.size, modified: e.modified });
         self.queue.ready.notify_one();
         None
     }
@@ -189,17 +225,25 @@ impl Thumbs {
         if !thumbs::decodes(e.mime) || e.size > 200 << 20 {
             return small;
         }
+        // The copy that's kept of a large picture is as sharp as a small view of it can be.
+        let kept = |s: &(i64, State)| matches!(&s.1, State::Ready(p, _) if thumbs::is_kept(p));
+        if side * scale <= thumbs::SIDE as f32 && self.known.borrow().get(&e.path).is_some_and(kept) {
+            return self.get(e, side, scale).or(small);
+        }
         let images = self.images.borrow();
         let images = images.as_ref()?;
         let mut large = self.large.borrow_mut();
-        let same = large.as_ref().is_some_and(|(p, t, _)| *p == e.path && *t == e.modified);
-        if !same {
-            *large = Some((e.path.clone(), e.modified, self.start(images.file_scaled(&*e.path, side, scale))));
+        if large.as_ref().is_none_or(|l| l.path != e.path || l.modified != e.modified) {
+            let image = self.start(images.file_scaled(&*e.path, side, scale));
+            *large = Some(Large { path: e.path.clone(), modified: e.modified, image, drawn: 0 });
         }
-        if let Some((.., i)) = large.as_ref().filter(|_| self.at_once.get()) {
-            let _ = i.wait();
+        let l = large.as_mut()?;
+        self.clock.set(self.clock.get() + 1);
+        l.drawn = self.clock.get();
+        if self.at_once.get() {
+            let _ = l.image.wait();
         }
-        large.as_ref().map(|(.., i)| i.clone()).filter(|i| i.size().is_some()).or(small)
+        l.image.size().is_some().then(|| l.image.clone()).or(small)
     }
 
     /// An installed application's icon.
@@ -222,9 +266,10 @@ fn weight(px: f32) -> usize {
     (px * px * 4.0 * 4.0 / 3.0) as usize
 }
 
-/// Drops the decoded pictures drawn longest ago until the rest fit in `room`, and returns what
-/// they take. Where each came from stays known, so one that's looked at again only decodes.
-fn let_go(known: &mut HashMap<PathBuf, (i64, State)>, room: usize) -> usize {
+/// Drops the decoded pictures drawn longest ago, from the first that `keep` turns down, and
+/// returns what the rest take. It's asked with when each was drawn, and what those up to it take.
+/// Where each came from stays known, so one that's looked at again only decodes.
+fn let_go(known: &mut HashMap<PathBuf, (i64, State)>, keep: impl Fn(u64, usize) -> bool) -> usize {
     let mut all = Vec::new();
     for (_, state) in known.values_mut() {
         if let State::Ready(_, sizes) = state {
@@ -234,7 +279,7 @@ fn let_go(known: &mut HashMap<PathBuf, (i64, State)>, room: usize) -> usize {
     all.sort_unstable_by(|a, b| b.cmp(a));
     let (mut kept, mut since) = (0, 0);
     for (drawn, bytes) in all {
-        if kept + bytes > room {
+        if !keep(drawn, kept + bytes) {
             since = drawn;
             break;
         }

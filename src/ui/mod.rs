@@ -48,6 +48,7 @@ fn room(s: &Files, window: f32) -> Room {
 }
 
 pub fn view(s: &Files, cx: &mut Cx<Files>) -> El {
+    s.thumbs.drawing();
     let dark = match s.prefs.theme {
         Theme::System => cx.system_dark(),
         Theme::Dark => true,
@@ -57,7 +58,9 @@ pub fn view(s: &Files, cx: &mut Cx<Files>) -> El {
     // Return presses the button in focus, as everywhere else on this desktop.
     cx.press_on_return();
     let (window, height) = cx.window_size();
-    let u = Ui { window, tall: height, ..Ui::new(dark, cx.env().scale) };
+    let zone = rune::LocalTime::at(s.now * 1000).offset;
+    let day = ((s.now + zone as i64).div_euclid(86_400), zone);
+    let u = Ui { window, tall: height, day, ..Ui::new(dark, cx.env().scale) };
     let kit = look::kit(&u);
     cx.caption_color(u.c.text_tertiary);
     let room = room(s, window);
@@ -167,6 +170,10 @@ pub fn window(start: Vec<Location>, scenes: &'static [(&'static str, fn(&mut Fil
         .app_id(APP_ID)
         .titlebar(rune::Titlebar::new(widgets::HEADER + MARGIN * 2.0).own_frame(true))
         .on_key_capture(keys::capture)
+        .on_rest(|s: &mut Files, _: &mut Tx| {
+            s.rest();
+            false
+        })
         .on_open_args(|_: &mut Files, launch: rune::LaunchArgs, _| {
             open_window_on(crate::args::places(&launch.args, launch.cwd.as_deref()));
         })

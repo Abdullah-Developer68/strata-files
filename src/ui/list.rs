@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use rune::{DragItem, DragPayload, El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
 
@@ -27,7 +26,7 @@ const COL_MODE: f32 = 96.0;
 const COL_WHERE: f32 = 180.0;
 
 /// Which columns a list has room for.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Hash)]
 struct Cols {
     place: bool,
     kind: bool,
@@ -88,13 +87,11 @@ pub fn pane(s: &Files, p: &Pane, front: bool, split: bool, width: f32, u: &Ui) -
         }
         c = c.child(head);
     }
-    // The old folder stays for a moment, so quick ones switch without a blink.
-    let waiting = p.loading && p.stale && p.since.elapsed() > Duration::from_millis(180);
     let body = if p.loc == Location::Network {
         network(s, u)
     } else if let Some(e) = &p.error {
         center(p, w::empty(&ic::WARNING, "This folder can't be shown", e, u))
-    } else if waiting {
+    } else if p.waited_for() {
         skeleton(u)
     } else if p.shown.is_empty() && p.rows.is_empty() && !(p.loading && p.stale) {
         center(p, nothing(p, u))
@@ -222,21 +219,21 @@ fn lines(s: &Files, p: &Pane, front: bool, width: f32, u: &Ui) -> El {
             p.rows.len(),
             h,
             move |s: &Files, i| match s.find(id).and_then(|p| Some((p, p.rows.get(i)?))) {
-                Some((p, Row::Item(n))) => p.all.get(*n as usize).map_or(Cow::Borrowed("gone"), Entry::key),
-                Some((_, Row::Head { label, .. })) => Cow::Owned(format!("group:{label}")),
+                Some((p, Row::Item(n))) => p.all.get(*n as usize).map_or(Cow::Borrowed("gone"), |e| Cow::Owned(e.key())),
+                Some((p, Row::Head(n))) => Cow::Owned(format!("group:{}", p.sections.get(*n as usize).map_or("", |x| &x.label))),
                 None => Cow::Borrowed("gone"),
             },
             move |s: &Files, i| {
                 let Some(p) = s.find(id) else { return el() };
                 match p.rows.get(i) {
                     Some(Row::Item(n)) => p.all.get(*n as usize).map_or_else(el, |e| line(s, p, e, front, h, cols, &u)),
-                    Some(Row::Head { label, count, folded }) => group(id, label, *count, *folded, &u),
+                    Some(Row::Head(n)) => p.sections.get(*n as usize).map_or_else(el, |x| group(id, &x.label, x.count, x.folded, &u)),
                     None => el(),
                 }
             },
         )
         .virtual_row_heights(move |s: &Files, i| match s.find(id).and_then(|p| p.rows.get(i)) {
-            Some(Row::Head { .. }) => GROUP + 4.0,
+            Some(Row::Head(_)) => GROUP + 4.0,
             _ => h,
         })
         // Without this every rebuild would ask for the height of every row.
@@ -342,7 +339,7 @@ pub fn group(id: u32, label: &str, count: usize, folded: bool, u: &Ui) -> El {
 }
 
 /// How an item stands: chosen, under the cursor, a place to drop, waiting to move.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Hash)]
 pub struct Stand {
     pub chosen: bool,
     pub cursor: bool,
@@ -351,18 +348,26 @@ pub struct Stand {
 }
 
 pub fn stand(s: &Files, p: &Pane, e: &Entry, front: bool) -> Stand {
-    let key = e.key();
+    let over = s.over.as_ref().is_some_and(|k| *k == e.key());
     Stand {
         chosen: p.selected.contains(&e.path),
         cursor: front && p.cursor.as_deref() == Some(e.path.as_path()),
-        over: s.over.as_deref() == Some(key.as_ref()),
+        over,
         cut: s.is_cut(&e.path),
     }
 }
 
+/// Builds an item with `f`, or uses the one built before when nothing it shows or does has
+/// changed since: `more` is what else `f` reads.
+pub fn kept(s: &Files, p: &Pane, e: &Entry, st: Stand, more: impl std::hash::Hash, u: &Ui, f: impl FnOnce() -> El) -> El {
+    let marks = (s.marks.tags_of(&e.path), s.marks.stars.contains_key(&e.path));
+    let trash = matches!(p.loc, Location::Trash);
+    rune::memo(format!("{}:{}", p.id, e.path.display()), (e, st, marks, trash, s.prefs.single_click, u.dark, more), f)
+}
+
 /// Everything an item does under the pointer.
 pub fn acts(r: El, s: &Files, id: u32, e: &Entry, trash: bool) -> El {
-    let key = e.key().into_owned();
+    let key = e.key();
     let path = || e.path.clone();
     let (press, twice, middle, menu, drag, out, held, preview) = (path(), path(), path(), path(), path(), path(), path(), path());
     let is_dir = e.is_dir;
@@ -504,6 +509,16 @@ fn face(h: f32) -> f32 {
 
 fn line(s: &Files, p: &Pane, e: &Entry, front: bool, h: f32, c: Cols, u: &Ui) -> El {
     let st = stand(s, p, e, front);
+    let face = w::shown(s, e, face(h), u);
+    if front && s.renaming.as_ref().is_some_and(|r| r.path == e.path) {
+        return built(s, p, e, st, face, front, h, c, u);
+    }
+    let more = (h.to_bits(), c, face.as_ref().map(rune::Image::id), u.day);
+    kept(s, p, e, st, more, u, || built(s, p, e, st, face, front, h, c, u))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn built(s: &Files, p: &Pane, e: &Entry, st: Stand, picture: Option<rune::Image>, front: bool, h: f32, c: Cols, u: &Ui) -> El {
     let trash = matches!(p.loc, Location::Trash);
     let meta = |t: String, w: f32, right: bool| {
         let x = text(t).font(ty::meta()).color(u.c.text_tertiary).truncate().w(w - 12.0);
@@ -524,7 +539,7 @@ fn line(s: &Files, p: &Pane, e: &Entry, front: bool, h: f32, c: Cols, u: &Ui) ->
     if st.cut {
         r = r.opacity(0.5);
     }
-    let mut name = row().grow(1.0).min_w(0.0).gap(10.0).center_y().child(w::thumb(s, e, side, 16.0, u));
+    let mut name = row().grow(1.0).min_w(0.0).gap(10.0).center_y().child(w::thumb(e, picture, side, 16.0, u));
     let editing = s.renaming.as_ref().is_some_and(|r| r.path == e.path) && front;
     if editing && let Some(f) = rename_field(s, u) {
         name = name.child(f.grow(1.0).min_w(0.0));

@@ -270,6 +270,12 @@ pub struct Files {
     pub location: Option<show::LocationEdit>,
     pub renaming: Option<show::Renaming>,
     pub now: i64,
+    /// Set by a result that leaves everything on screen as it was, so nothing is drawn for it.
+    still: bool,
+    /// Nothing was drawn yet.
+    opening: bool,
+    /// How many views were drawn as waited for.
+    waiting: usize,
     /// Whether the window is drawn dark, as last worked out by the view.
     pub dark: std::cell::Cell<bool>,
     /// The theme the window's frame was last given.
@@ -287,6 +293,12 @@ pub struct Files {
     /// Takes the typing meant for a field that has just gone.
     pub spare: rune::TextEdit,
 }
+
+/// How long the first drawing of the window waits for what's in it.
+const OPENING: Duration = Duration::from_millis(40);
+
+/// The most items of a folder that are looked at one by one after they change.
+const FEW: usize = 256;
 
 /// A rectangle dragged over empty space to select what it touches.
 #[derive(Clone, Debug, PartialEq)]
@@ -351,6 +363,9 @@ impl Files {
             location: None,
             renaming: None,
             now: entry::now(),
+            still: false,
+            opening: true,
+            waiting: 0,
             dark: std::cell::Cell::new(true),
             scheme: Theme::System,
             watching: Watching { watcher: None, dirs: HashSet::new() },
@@ -379,10 +394,7 @@ impl Files {
                 let Ok(ev) = ev else { return };
                 {
                     let mut d = dirty.lock().unwrap();
-                    for p in &ev.paths {
-                        d.extend(p.parent().map(Path::to_path_buf));
-                        d.insert(p.clone());
-                    }
+                    d.extend(ev.paths);
                     if ev.rescan {
                         d.insert(PathBuf::new());
                     }
@@ -393,17 +405,20 @@ impl Files {
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_millis(180));
                         refreshing.store(false, Relaxed);
-                        let dirs = std::mem::take(&mut *dirty.lock().unwrap());
-                        mail.post(move |s, _| s.changed(&dirs));
+                        let paths = std::mem::take(&mut *dirty.lock().unwrap());
+                        mail.post(move |s, _| s.changed(&paths));
                     });
                 }
             })
             .ok();
             std::thread::spawn(|| {
                 crate::fs::thumbs::warm();
+                // Out of the way of everything the start has to read.
+                std::thread::sleep(Duration::from_secs(20));
                 crate::fs::thumbs::prune(60);
             });
         }
+        self.volumes = places::computer().into_iter().collect();
         self.load_places();
         for loc in std::mem::take(&mut self.also).into_iter().rev() {
             self.open_tab(loc, false);
@@ -451,15 +466,24 @@ impl Files {
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         self.now = entry::now();
         let mut changed = false;
+        // The window opens on its folder, and not on an empty one, unless that takes too long.
+        let first = Instant::now();
+        while std::mem::take(&mut self.opening) && !self.inline {
+            let Ok(f) = self.inbox.recv_timeout(OPENING.saturating_sub(first.elapsed())) else { break };
+            f(self, tx);
+            changed = true;
+            self.opening = self.pane().loading;
+        }
         loop {
             // A result can start another job, which with `inline` is ready at once.
             let mut any = false;
             while let Ok(f) = self.inbox.try_recv() {
+                self.still = false;
                 f(self, tx);
+                changed |= !self.still;
                 any = true;
             }
             self.look_closer();
-            changed |= any;
             if !any || !self.inline {
                 break;
             }
@@ -499,15 +523,27 @@ impl Files {
             }
             tx.wake_after(Duration::from_millis(16));
         }
-        if !self.ops.is_empty() {
-            tx.wake_after(Duration::from_millis(100));
-            changed = true;
+        if let Some(o) = self.ops.first() {
+            let left = jobs::BLINK.saturating_sub(o.started.elapsed());
+            tx.wake_after(if left.is_zero() { Duration::from_millis(100) } else { left });
+            changed |= left.is_zero();
         }
-        if self.tabs.iter().flat_map(|t| &t.panes).any(|p| p.loading && p.stale) {
-            tx.wake_after(Duration::from_millis(120));
-            changed = true;
+        // A folder that takes a while to open is drawn as waited for once that while is over.
+        let waits = || self.tabs.iter().flat_map(|t| &t.panes).filter(|p| p.loading && p.stale);
+        if let Some(left) = waits().map(Pane::patience).filter(|t| !t.is_zero()).min() {
+            tx.wake_after(left);
         }
+        let waiting = waits().filter(|p| p.waited_for()).count();
+        changed |= std::mem::replace(&mut self.waiting, waiting) != waiting;
         changed
+    }
+
+    /// Gives back the memory of what isn't on screen, once the window has been still for a while.
+    pub fn rest(&mut self) {
+        self.thumbs.rest();
+        for p in self.tabs.iter_mut().flat_map(|t| &mut t.panes) {
+            p.rest();
+        }
     }
 
     // ---- Drags ----
@@ -912,9 +948,10 @@ impl Files {
             },
             move |s, found, tx| {
                 if stop.load(Relaxed) {
+                    s.still = true;
                     return;
                 }
-                let again = s.find_mut(id).is_some_and(|p| {
+                let again = s.find_mut(id).map(|p| {
                     p.refreshing = false;
                     std::mem::take(&mut p.again)
                 });
@@ -923,8 +960,8 @@ impl Files {
                     s.count(id, hidden);
                 }
                 // Unless that already led somewhere else.
-                if again && !stop.load(Relaxed) {
-                    s.list(id, true);
+                if let Some(again) = again.filter(|_| !stop.load(Relaxed)) {
+                    s.look_again(id, &again);
                 }
             },
         );
@@ -947,6 +984,7 @@ impl Files {
                     order = order.filter(|(by, ..)| *by != entry::SortBy::Size);
                 }
                 if quiet && !fresh && v == p.all && p.pending.is_empty() {
+                    self.still = true;
                     return;
                 }
                 p.fill(v, order);
@@ -967,12 +1005,17 @@ impl Files {
         self.arrange(id);
         let Some(p) = self.find_mut(id) else { return };
         let pending = std::mem::take(&mut p.pending);
-        let landed: Vec<PathBuf> = pending.into_iter().filter(|w| p.position(w).is_some()).collect();
+        let landed: Vec<PathBuf> = if pending.is_empty() {
+            pending
+        } else {
+            let visible = p.visible(&pending);
+            pending.iter().filter(|w| visible.contains(w.as_path())).cloned().collect()
+        };
         if let Some(first) = landed.first() {
             p.selected = landed.iter().cloned().collect();
             p.cursor = Some(first.clone());
             p.anchor = Some(first.clone());
-            let key = first.to_string_lossy().into_owned();
+            let key = entry::key(first);
             tx.scroll_into_view_in(format!("view-{id}"), key);
         } else if fresh {
             tx.scroll_to_instant(format!("view-{id}"), 0.0, 0.0);
@@ -984,32 +1027,33 @@ impl Files {
 
     /// Counts what each folder on screen holds.
     fn count(&mut self, id: u32, hidden: bool) {
-        let Some(p) = self.find(id) else { return };
+        let Some(p) = self.find_mut(id) else { return };
+        if p.counted_dirs == Some(hidden) {
+            return;
+        }
         let dirs: Vec<PathBuf> = p.all.iter().filter(|e| e.is_dir && !e.is_link).take(2000).map(|e| e.path.clone()).collect();
         if dirs.is_empty() {
             return;
         }
-        let stop = p.stop.clone();
+        // Takes over from the count before it, which may have read some of them too early.
+        p.counting.store(true, Relaxed);
+        p.counting = Arc::default();
+        let stop = p.counting.clone();
         let flag = stop.clone();
         self.work(
             "count",
             move || {
-                let mut out = HashMap::with_capacity(dirs.len());
-                for d in dirs {
-                    if flag.load(Relaxed) {
-                        break;
-                    }
-                    if let Some(n) = entry::count(&d, hidden) {
-                        out.insert(d, n);
-                    }
-                }
-                out
+                let count = |d: &PathBuf, _: &mut Vec<u8>| if flag.load(Relaxed) { None } else { entry::count(d, hidden) };
+                let counts = fs::spread(&dirs, count);
+                dirs.into_iter().zip(counts).filter_map(|(d, n)| Some((d, n?))).collect::<HashMap<_, _>>()
             },
             move |s, counts, _| {
+                s.still = true;
                 if stop.load(Relaxed) {
                     return;
                 }
                 let Some(p) = s.find_mut(id) else { return };
+                p.counted_dirs = Some(hidden);
                 let mut changed = false;
                 for e in p.all.iter_mut().filter(|e| e.is_dir) {
                     let n = counts.get(&e.path).copied();
@@ -1022,6 +1066,7 @@ impl Files {
                 } else if changed {
                     p.version += 1;
                 }
+                s.still = !changed;
             },
         );
     }
@@ -1045,16 +1090,18 @@ impl Files {
         self.watching.dirs = held;
     }
 
-    /// The disk changed in these folders. An empty path among them says that so much changed at
-    /// once that the system lost count, which can be anywhere.
-    pub fn changed(&mut self, dirs: &HashSet<PathBuf>) {
-        if dirs.contains(Path::new("")) {
+    /// The disk changed at these paths: items in a folder that's watched, or the folder itself
+    /// when anything in it may have. An empty path among them says that so much changed at once
+    /// that the system lost count, which can be anywhere.
+    pub fn changed(&mut self, paths: &HashSet<PathBuf>) {
+        if paths.contains(Path::new("")) {
             let all = self.watching.dirs.clone();
             return self.changed(&all);
         }
-        let trash = fs::trash::home_trash().join("files");
-        let trashed = dirs.contains(&trash);
-        if trashed || dirs.contains(&fs::config_home().join("gtk-3.0")) {
+        self.still = true;
+        let changed = |dir: &Path| paths.contains(dir) || paths.iter().any(|p| p.parent() == Some(dir));
+        let trashed = changed(&fs::trash::home_trash().join("files"));
+        if trashed || changed(&fs::config_home().join("gtk-3.0")) {
             self.load_places();
         }
         let ids: Vec<u32> = self
@@ -1063,7 +1110,7 @@ impl Files {
             .flat_map(|t| &t.panes)
             .filter(|p| !p.searching())
             .filter(|p| match &p.loc {
-                Location::Dir(d) => dirs.contains(d),
+                Location::Dir(d) => changed(d),
                 Location::Trash => trashed,
                 _ => false,
             })
@@ -1074,10 +1121,51 @@ impl Files {
             // over each time would never finish, so the listing on its way is let through first,
             // unless it looks stuck.
             match self.find_mut(id) {
-                Some(p) if p.refreshing && p.since.elapsed() < Duration::from_secs(60) => p.again = true,
-                _ => self.list(id, true),
+                Some(p) if (p.loading || p.refreshing) && p.since.elapsed() < Duration::from_secs(60) => p.again.extend(paths.iter().cloned()),
+                _ => self.look_again(id, paths),
             }
         }
+    }
+
+    /// Brings a view up to date with what changed. A few items of a folder are read on their
+    /// own, which in a big one is far quicker than reading it all.
+    fn look_again(&mut self, id: u32, changed: &HashSet<PathBuf>) {
+        let (hidden, counts) = (self.prefs.hidden, self.prefs.count_items);
+        let Some(p) = self.find_mut(id).filter(|_| !changed.is_empty()) else { return };
+        let dir = p.loc.dir().map(Path::to_path_buf).unwrap_or_default();
+        let some: Vec<PathBuf> = changed.iter().filter(|c| c.parent() == Some(&dir)).cloned().collect();
+        let whole = some.is_empty() || some.len() > FEW || changed.contains(&dir) || some.iter().any(|c| c.ends_with(entry::HIDDEN));
+        if whole || p.error.is_some() || !p.pending.is_empty() {
+            return self.list(id, true);
+        }
+        // The one for the folder, which may still be counting what's in the ones it holds.
+        let stop = p.stop.clone();
+        p.refreshing = true;
+        p.since = Instant::now();
+        self.work(
+            "look again",
+            move || entry::again(&dir, some),
+            move |s, seen, _| {
+                let left = stop.load(Relaxed);
+                let Some(p) = s.find_mut(id).filter(|_| !left) else {
+                    s.still = true;
+                    return;
+                };
+                p.refreshing = false;
+                let again = std::mem::take(&mut p.again);
+                // A folder changed, or something that may have gone into one.
+                p.counted_dirs = p.counted_dirs.filter(|_| seen.iter().all(|(_, e)| e.as_ref().is_some_and(|e| !e.is_dir)));
+                let changed = p.patch(seen);
+                if changed {
+                    s.arrange(id);
+                }
+                if counts {
+                    s.count(id, hidden);
+                }
+                s.look_again(id, &again);
+                s.still = !changed;
+            },
+        );
     }
 
     /// Looks again at everything on screen, after a change this program made.
@@ -1095,6 +1183,7 @@ impl Files {
             "places",
             || (places::user_dirs(), places::bookmarks(), !fs::trash::is_empty(), places::templates()),
             |s, (users, bookmarks, full, templates), _| {
+                s.still = (&s.users, &s.bookmarks, s.trash_full, &s.templates) == (&users, &bookmarks, full, &templates);
                 s.templates = templates;
                 s.users = users;
                 s.bookmarks = bookmarks;
@@ -1102,6 +1191,7 @@ impl Files {
             },
         );
         self.work("volumes", places::volumes, |s, volumes, _| {
+            s.still = s.volumes == volumes;
             s.volumes = volumes;
         });
     }
@@ -1187,7 +1277,8 @@ impl Files {
                 let cut = search::run(&root, &q, &stop, &mut |batch| {
                     let (first, flag) = (std::mem::take(&mut first), flag.clone());
                     mail.post(move |s, tx| {
-                        if !flag.load(Relaxed) {
+                        s.still = flag.load(Relaxed);
+                        if !s.still {
                             s.found(id, batch, first, tx);
                         }
                     });
@@ -1195,7 +1286,8 @@ impl Files {
                 if first && !stop() {
                     let flag = flag.clone();
                     mail.post(move |s, tx| {
-                        if !flag.load(Relaxed) {
+                        s.still = flag.load(Relaxed);
+                        if !s.still {
                             s.found(id, Vec::new(), true, tx);
                         }
                     });
@@ -1203,7 +1295,8 @@ impl Files {
                 cut
             },
             move |s, cut, _| {
-                if !stop.load(Relaxed)
+                s.still = stop.load(Relaxed);
+                if !s.still
                     && let Some(search) = s.find_mut(id).and_then(|p| p.search.as_mut())
                 {
                     search.running = false;

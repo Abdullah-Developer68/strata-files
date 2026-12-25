@@ -277,6 +277,7 @@ impl Files {
                 if flag.load(Relaxed) { None } else { props::read(&item) }
             },
             move |s, props, _| {
+                s.still = stop.load(Relaxed);
                 if let Some(d) = s.detail.as_mut().filter(|_| !stop.load(Relaxed)) {
                     d.props = props;
                 }
@@ -294,6 +295,7 @@ impl Files {
                     fs::ops::measure(&[e.path], &|| flag.load(Relaxed))
                 },
                 move |s, size, _| {
+                    s.still = stop.load(Relaxed);
                     if let Some(d) = s.detail.as_mut().filter(|_| !stop.load(Relaxed)) {
                         d.size = Some((size.0, size.1.saturating_sub(1)));
                     }
@@ -696,6 +698,9 @@ impl Files {
             move || {
                 std::thread::sleep(std::time::Duration::from_millis(70));
                 let stop = || flag.load(Relaxed);
+                if stop() {
+                    return Vec::new();
+                }
                 if text.starts_with('/') || text.starts_with('~') {
                     return complete(&text, &base, !commands).into_iter().filter_map(|p| Entry::read(p).ok()).collect();
                 }
@@ -711,6 +716,7 @@ impl Files {
             },
             move |s, found, _| {
                 if stop.load(Relaxed) {
+                    s.still = true;
                     return;
                 }
                 if let Some(Dialog::Palette(p)) = &mut s.dialog {

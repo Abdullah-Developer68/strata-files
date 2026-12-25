@@ -314,8 +314,7 @@ pub fn toasts(s: &Files, u: &Ui) -> El {
 
 /// What's being copied, moved and made, at the foot of the sidebar.
 pub fn operations(s: &Files, u: &Ui) -> Option<El> {
-    // Work that ends in a blink isn't worth a card.
-    let slow: Vec<_> = s.ops.iter().filter(|o| s.inline || o.started.elapsed().as_millis() > 350).collect();
+    let slow: Vec<_> = s.ops.iter().filter(|o| s.inline || o.started.elapsed() >= crate::app::jobs::BLINK).collect();
     if slow.is_empty() {
         return None;
     }
@@ -399,15 +398,19 @@ pub fn small_button(key: &str, i: &'static Icon, tip: &str, u: &Ui) -> El {
         .child(u.icon(i, 12.0, u.c.text_tertiary))
 }
 
+/// The picture of a file at `side` points, if it has one that's ready.
+pub fn shown(s: &Files, e: &crate::fs::entry::Entry, side: f32, u: &Ui) -> Option<rune::Image> {
+    s.prefs.thumbnails.then(|| s.thumbs.get(e, side, u.scale)).flatten()
+}
+
 /// A picture, or the icon that stands for it.
-pub fn thumb(s: &Files, e: &crate::fs::entry::Entry, side: f32, icon_size: f32, u: &Ui) -> El {
-    if s.prefs.thumbnails
-        && let Some(i) = s.thumbs.get(e, side, u.scale)
-    {
+pub fn thumb(e: &crate::fs::entry::Entry, picture: Option<rune::Image>, side: f32, icon_size: f32, u: &Ui) -> El {
+    if let Some(i) = picture {
         return el().size(side, side).radius((side * 0.1).clamp(3.0, 8.0)).pixels_fit(i.pixels(), rune::SurfaceFit::Fit);
     }
     let (g, c) = u.entry_glyph(e);
-    row().size(side, side).center().child(u.icon(g, icon_size, c))
+    let gap = (side - icon_size) / 2.0;
+    u.icon(g, icon_size, c).mx(gap).my(gap)
 }
 
 /// A line of text centred under nothing else, for empty places.

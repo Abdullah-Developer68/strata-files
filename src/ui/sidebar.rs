@@ -58,6 +58,49 @@ pub fn bar(s: &Files, width: f32, inset: f32, u: &Ui, k: &Kit, layer: &mut Vec<E
         .child(w::icon_button("find", &ic::SEARCH, "Search this folder", keys(Act::Search), false, true, u).on_press(|s: &mut Files, tx: &mut Tx| s.act(Act::Search, tx)))
         .child(new_button(s, u, k, layer));
 
+    // All of it is in this version, and most drawings of the window leave it as it is.
+    let folded = ["Places", "Bookmarks", "Devices", "Tags"].map(|n| s.folds.contains(n));
+    let busy: Vec<bool> = s.volumes.iter().map(|v| s.busy.contains(&v.key())).collect();
+    let version = (here, &s.over, &s.users, &s.bookmarks, &s.volumes, s.trash_full, folded, busy, u.dark);
+    let list = rune::memo("sidebar-places", version, || places(s, here, u));
+
+    let mut foot = col().w_full().px(10.0).pb(10.0).pt(8.0);
+    if let Some(ops) = w::operations(s, u) {
+        foot = foot.child(ops);
+    }
+    foot = foot.child(
+        row()
+            .key("settings")
+            .w_full()
+            .h(size::NAV_ROW)
+            .px(8.0)
+            .gap(8.0)
+            .center_y()
+            .radius(radius::CONTROL)
+            .hover_fill(u.c.bg_nav_hover)
+            .role("button")
+            .label("Settings")
+            .focusable(true)
+            .keyboard_focus_only()
+            .focus_ring(2.0, -2.0, u.c.accent_base)
+            .child(u.icon(&ic::GEAR, size::ICON, u.c.text_tertiary))
+            .child(text("Settings").font(ty::ui()).color(u.c.text_tertiary).grow(1.0))
+            .on_press(|s: &mut Files, tx: &mut Tx| s.act(Act::Preferences, tx)),
+    );
+
+    col()
+        .key("sidebar")
+        .w(width)
+        .h_full()
+        .child(top)
+        .child(list)
+        .child(foot)
+        .child(edge())
+}
+
+/// Everywhere the sidebar leads. It's drawn again only when something in the version its caller
+/// gives it changes.
+fn places(s: &Files, here: &Location, u: &Ui) -> El {
     let nav = |label: &str, icon, loc: Location, drop| Item { key: format!("nav-{label}"), label: label.into(), icon, tint: None, loc, drop };
     let mut list = col()
         .key("places")
@@ -162,39 +205,7 @@ pub fn bar(s: &Files, width: f32, inset: f32, u: &Ui, k: &Kit, layer: &mut Vec<E
             list = list.child(droppable(goes(r, loc), k, Drop::Tag(n)));
         }
     }
-
-    let mut foot = col().w_full().px(10.0).pb(10.0).pt(8.0);
-    if let Some(ops) = w::operations(s, u) {
-        foot = foot.child(ops);
-    }
-    foot = foot.child(
-        row()
-            .key("settings")
-            .w_full()
-            .h(size::NAV_ROW)
-            .px(8.0)
-            .gap(8.0)
-            .center_y()
-            .radius(radius::CONTROL)
-            .hover_fill(u.c.bg_nav_hover)
-            .role("button")
-            .label("Settings")
-            .focusable(true)
-            .keyboard_focus_only()
-            .focus_ring(2.0, -2.0, u.c.accent_base)
-            .child(u.icon(&ic::GEAR, size::ICON, u.c.text_tertiary))
-            .child(text("Settings").font(ty::ui()).color(u.c.text_tertiary).grow(1.0))
-            .on_press(|s: &mut Files, tx: &mut Tx| s.act(Act::Preferences, tx)),
-    );
-
-    col()
-        .key("sidebar")
-        .w(width)
-        .h_full()
-        .child(top)
-        .child(list)
-        .child(foot)
-        .child(edge())
+    list
 }
 
 /// The program's mark: three layers.

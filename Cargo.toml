@@ -6,7 +6,7 @@ description = "A fast, native file manager for Linux"
 license = "MIT"
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", features = ["jpeg-encode"] }
 rune-fs-watch = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 libc = "0.2"
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["studio"] }
@@ -25,3 +25,9 @@ lto = "thin"
 codegen-units = 4
 strip = "symbols"
 panic = "abort"
+
+# For the package: a smaller program that starts with less to read. Takes half an hour and 3 GB.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
