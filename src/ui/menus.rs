@@ -311,7 +311,7 @@ pub fn app(s: &Files, k: &Kit, layer: &mut Vec<El>, trigger: El) -> El {
         if open { s.menu = None } else { s.open_menu(MenuKind::App, None) }
     });
     let m = m.on_close(|s: &mut Files| s.menu = None).item(cmd(Act::NewWindow)).item(cmd(Act::NewTab)).separator();
-    fill(s, m, &[&[Act::Undo, Act::Redo], &[Act::Palette, Act::Location, Act::Connect], &[Act::Preferences, Act::Shortcuts, Act::About], &[Act::Close]]).build(k, layer)
+    fill(s, m, &[&[Act::Undo, Act::Redo], &[Act::Palette, Act::Location, Act::Connect], &[Act::Preferences, Act::About], &[Act::Close]]).build(k, layer)
 }
 
 /// The folders that didn't fit in the path.

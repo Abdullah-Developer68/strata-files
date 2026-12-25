@@ -181,7 +181,7 @@ pub static ALL: &[Spec] = &[
     s(Act::OtherPane, "Go to other pane", &ic::SPLIT, &["F6"], Group::Tabs),
     s(Act::Palette, "Command menu", &ic::COMMAND, &["Ctrl+K", "Ctrl+Shift+P"], Group::App),
     s(Act::NewWindow, "New window", &ic::PANEL, &["Ctrl+N"], Group::App),
-    s(Act::Preferences, "Preferences", &ic::GEAR, &["Ctrl+,"], Group::App),
+    s(Act::Preferences, "Settings", &ic::GEAR, &["Ctrl+,"], Group::App),
     s(Act::Shortcuts, "Keyboard shortcuts", &ic::KEYBOARD, &["Ctrl+?", "Ctrl+/", "F1"], Group::App),
     s(Act::About, "About Strata Files", &ic::INFO, &[], Group::App),
     s(Act::Close, "Close window", &ic::X, &["Ctrl+Q"], Group::App),

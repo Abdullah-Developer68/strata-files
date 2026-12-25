@@ -643,6 +643,32 @@ fn preferences(s: &Files, tall: f32, u: &Ui) -> El {
         u,
     );
     let theme = row().w_full().h(56.0).px(14.0).gap(16.0).center_y().child(text("Theme").font(ty::ui()).color(u.c.text_secondary).grow(1.0)).child(themes.w(230.0));
+    let shortcuts_row = row()
+        .key("pref-shortcuts")
+        .w_full()
+        .min_h(52.0)
+        .px(14.0)
+        .py(8.0)
+        .gap(12.0)
+        .center_y()
+        .radius(radius::CARD)
+        .hover_fill(u.c.bg_menu_hover)
+        .role("button")
+        .label("Keyboard shortcuts")
+        .focusable(true)
+        .keyboard_focus_only()
+        .focus_ring(2.0, -2.0, u.c.accent_base)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(text("Keyboard shortcuts").font(ty::ui()).color(u.c.text_secondary))
+                .child(text("View and search every shortcut.").font(ty::meta()).color(u.c.text_tertiary).wrap()),
+        )
+        .child(w::keycaps(act::keys(Act::Shortcuts), u))
+        .child(u.icon(&ic::CHEVRON_RIGHT, 12.0, u.c.text_tertiary))
+        .on_press(|s: &mut Files, tx: &mut Tx| s.act(Act::Shortcuts, tx));
     let p = &s.prefs;
     let body = col()
         .key("prefs-scroll")
@@ -651,6 +677,7 @@ fn preferences(s: &Files, tall: f32, u: &Ui) -> El {
         .pb(20.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(group("Appearance", vec![theme]))
+        .child(group("Keyboard", vec![shortcuts_row]))
         .child(group(
             "Opening",
             vec![
@@ -668,7 +695,7 @@ fn preferences(s: &Files, tall: f32, u: &Ui) -> El {
             ],
         ))
         .child(group("Deleting", vec![toggle("Ask before moving to the trash", "Deleting permanently always asks.", p.confirm_trash, |p| &mut p.confirm_trash, nothing)]));
-    form("Preferences", 520.0, body, None, u)
+    form("Settings", 520.0, body, None, u)
 }
 
 fn shortcuts(e: &TextEdit, tall: f32, u: &Ui) -> El {

@@ -169,12 +169,22 @@ pub fn bar(s: &Files, width: f32, inset: f32, u: &Ui, k: &Kit, layer: &mut Vec<E
     }
     foot = foot.child(
         row()
+            .key("settings")
             .w_full()
-            .gap(2.0)
+            .h(size::NAV_ROW)
+            .px(8.0)
+            .gap(8.0)
             .center_y()
-            .child(w::icon_button("keys", &ic::KEYBOARD, "Keyboard shortcuts", keys(Act::Shortcuts), false, true, u).on_press(|s: &mut Files, tx: &mut Tx| s.act(Act::Shortcuts, tx)))
-            .child(w::icon_button("theme", if u.dark { &ic::SUN } else { &ic::MOON }, "Switch light and dark", keys(Act::Theme), false, true, u).on_press(|s: &mut Files, tx: &mut Tx| s.act(Act::Theme, tx)))
-            .child(w::icon_button("prefs", &ic::GEAR, "Preferences", keys(Act::Preferences), false, true, u).on_press(|s: &mut Files, tx: &mut Tx| s.act(Act::Preferences, tx))),
+            .radius(radius::CONTROL)
+            .hover_fill(u.c.bg_nav_hover)
+            .role("button")
+            .label("Settings")
+            .focusable(true)
+            .keyboard_focus_only()
+            .focus_ring(2.0, -2.0, u.c.accent_base)
+            .child(u.icon(&ic::GEAR, size::ICON, u.c.text_tertiary))
+            .child(text("Settings").font(ty::ui()).color(u.c.text_tertiary).grow(1.0))
+            .on_press(|s: &mut Files, tx: &mut Tx| s.act(Act::Preferences, tx)),
     );
 
     col()
@@ -189,7 +199,13 @@ pub fn bar(s: &Files, width: f32, inset: f32, u: &Ui, k: &Kit, layer: &mut Vec<E
 
 /// The program's mark: three layers.
 pub fn mark(side: f32, u: &Ui) -> El {
-    row().size(side, side).center().radius(side * 0.28).gradient(u.c.accent_hover, u.c.accent_base).child(u.icon(&LAYERS, side * 0.72, rune::Color::WHITE))
+    row()
+        .size(side, side)
+        .center()
+        .radius(side * 0.28)
+        .fill(rune::Color::BLACK)
+        .border(1.0, rune::Color::WHITE.alpha(0.16))
+        .child(u.icon(&LAYERS, side * 0.72, rune::Color::WHITE))
 }
 
 static LAYERS: Icon = Icon {

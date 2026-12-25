@@ -173,7 +173,7 @@ Press `Ctrl+?`, `Ctrl+/`, or `F1` inside Strata Files at any time to view the in
 | New tab / Close tab / Reopen tab | `Ctrl+T` / `Ctrl+W` / `Ctrl+Shift+T` |
 | Next tab / Previous tab | `Ctrl+Tab` (`Ctrl+PageDown`) / `Ctrl+Shift+Tab` (`Ctrl+PageUp`) |
 | New window / Close window | `Ctrl+N` / `Ctrl+Q` |
-| Preferences | `Ctrl+,` |
+| Settings | `Ctrl+,` |
 | Keyboard shortcuts | `Ctrl+?`, `Ctrl+/`, `F1` |
 
 ---
