@@ -1,0 +1,27 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Strata Files
+GenericName=File Manager
+Comment=Browse, find and organize your files
+Keywords=files;folder;manager;explorer;explore;browse;disk;filesystem;strata;
+Exec=strata-files %U
+Icon=dev.strata.Files
+Terminal=false
+StartupNotify=true
+StartupWMClass=dev.strata.Files
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+Actions=home;recent;trash;
+
+[Desktop Action home]
+Name=Home
+Exec=strata-files
+
+[Desktop Action recent]
+Name=Recent
+Exec=strata-files recent:
+
+[Desktop Action trash]
+Name=Trash
+Exec=strata-files trash:

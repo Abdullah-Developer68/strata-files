@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.strata.Files</id>
+  <name>Strata Files</name>
+  <summary>Browse, find and organize your files</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="dev.strata"><name>Strata</name></developer>
+  <description>
+    <p>A fast file manager for the Linux desktop, with a calm, keyboard-friendly interface.</p>
+    <ul>
+      <li>List and grid views, tabs, side-by-side folders, groups and filters</li>
+      <li>Search by name or by what's inside files</li>
+      <li>Copy, move, link, rename many files at once, and undo any of it</li>
+      <li>Archives, thumbnails, quick look, tags, stars, bookmarks and network places</li>
+      <li>A command palette and shortcuts for everything</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">dev.strata.Files.desktop</launchable>
+  <provides>
+    <binary>strata-files</binary>
+    <mediatype>inode/directory</mediatype>
+  </provides>
+  <categories>
+    <category>System</category>
+    <category>FileManager</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-25">
+      <description><p>First release.</p></description>
+    </release>
+  </releases>
+</component>

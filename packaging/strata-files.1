@@ -1,0 +1,44 @@
+.TH STRATA-FILES 1 "2026-12-25" "Strata Files" "User Commands"
+.SH NAME
+strata-files \- browse, find and organize files
+.SH SYNOPSIS
+.B strata-files
+[\fIfolder\fR | \fIfile\fR | \fIaddress\fR ...]
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show a summary.
+.TP
+.BR \-V ", " \-\-version
+Show the version.
+.SH DESCRIPTION
+A file manager for the desktop. Each folder named opens in a tab of a new window; a file opens
+the folder it's in. With nothing named, the home folder opens.
+.PP
+Addresses can be
+.IR file://
+addresses,
+.BR recent: ,
+.B starred:
+or
+.BR trash: .
+.PP
+While it's running, starting it again opens another window in the same process.
+Press
+.B Ctrl+?
+in the window for every shortcut, or
+.B Ctrl+K
+to find any command by name.
+.SH FILES
+.TP
+.I ~/.config/strata-files/
+Preferences.
+.TP
+.I ~/.config/gtk\-3.0/bookmarks
+Bookmarks, shared with GNOME Files.
+.TP
+.I ~/.cache/thumbnails/
+Thumbnails, shared with other programs.
+.SH SEE ALSO
+.BR gio (1),
+.BR xdg\-open (1)

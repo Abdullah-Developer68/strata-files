@@ -1,0 +1,16 @@
+Package: strata-files
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: Strata Files <strata-files@localhost>
+Installed-Size: @SIZE@
+Section: utils
+Priority: optional
+Depends: libc6 (>= 2.39), libgcc-s1, libwayland-client0 | libx11-6, libxkbcommon0, libglib2.0-bin, xdg-utils, tar
+Recommends: libvulkan1, mesa-vulkan-drivers, libxkbcommon-x11-0, gvfs, gvfs-backends, udisks2, 7zip | p7zip-full, zip, unzip, xz-utils, zstd, ffmpeg, poppler-utils, bubblewrap
+Suggests: gnome-disk-utility
+Description: Fast, keyboard-friendly file manager
+ Strata Files browses, finds and organizes files on a Linux desktop. It has
+ list and grid views, tabs, side-by-side folders, a command palette, search
+ by name and by content, batch rename, archives, thumbnails, quick look,
+ tags, bookmarks, trash, removable disks and network places, and undo for
+ every change it makes.
